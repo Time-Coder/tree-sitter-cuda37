@@ -6,6 +6,8 @@ ships CPython 3.7+ wheels, requiring the two-argument ``Language(path, name)``
 constructor) and the modern tree-sitter 0.21+ line (``Language(capsule)``).
 """
 
+import ctypes
+
 import tree_sitter
 
 # `__version__` is the one place the release number is written. pyproject.toml
@@ -21,6 +23,19 @@ def _library():
     from . import _binding
 
     return _binding.__file__
+
+
+def _capsule_pointer(capsule):
+    """Return the integer TSLanguage address held by a PyCapsule.
+
+    tree-sitter 0.21.x expects the address plus the grammar name
+    (``Language(ptr, name)``), while 0.22 accepts the address alone and 0.23+
+    accepts the capsule itself.
+    """
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.restype = ctypes.c_void_p
+    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    return get_pointer(capsule, b"tree_sitter.Language")
 
 
 def language():
@@ -42,11 +57,24 @@ def language():
         _lang_capsule = None
 
     if _lang_capsule is not None:
-        # 0.21+ wraps the capsule with Language(capsule).
+        capsule = _lang_capsule()
+        # 0.23+ wraps the capsule with Language(capsule).
         try:
-            return tree_sitter.Language(_lang_capsule())
+            return tree_sitter.Language(capsule)
         except (TypeError, ValueError):
             pass
+
+        # 0.21.x takes (ptr, name); 0.22.x takes (ptr,).
+        try:
+            pointer = _capsule_pointer(capsule)
+        except (TypeError, ValueError, ctypes.ArgumentError):
+            pointer = None
+        if pointer is not None:
+            for args in ((pointer, "cuda"), (pointer,)):
+                try:
+                    return tree_sitter.Language(*args)
+                except (TypeError, ValueError):
+                    continue
 
     # Legacy path: tree-sitter 0.20.x Language(library_path, name) loads the
     # dynamic library and looks up the tree_sitter_cuda symbol.
